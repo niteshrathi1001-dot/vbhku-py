@@ -1,58 +1,176 @@
-vbhk_utility 1.7.0 - Uninstaller integration
-Installer source version: 1.4.0
+VBHK UTILITY
+Volume & Brightness Hotkeys Utility
+Version 1.7.0
 
-WHAT THIS PACKAGE DOES
-- Adds vbhku_uninstaller.exe to the installed application folder.
-- Registers the application in the current user's Windows Installed Apps /
-  Apps & Features list (HKCU Uninstall registry key).
-- Removes the app's Run startup value, Desktop shortcut, Start Menu shortcut,
-  uninstall registration, install marker, and installation directory on uninstall.
-- Preserves settings and logs stored outside the installation directory.
-- When run over an existing installation that predates this uninstaller, the
-  installer adds only the uninstaller and its Windows uninstall registration.
-  It does not reinstall or overwrite vbhku_cc.exe or vbhku_bgwrkr.exe.
+============================================================
+OVERVIEW
+============================================================
 
-FILES
-installer.py       Updated installer source (your uploaded v1.7.0 source retained)
-uninstaller.py     New standalone uninstaller source
-payload\           Place the three compiled EXEs here before building setup
+VBHK Utility is a Windows desktop utility for controlling system
+volume and compatible monitor brightness with keyboard hotkeys.
+It includes a Control Center for managing the utility and a separate
+background worker that handles the hotkeys and on-screen display
+(OSD).
 
-BUILD STEPS (run from this package directory on Windows)
+The background worker can run independently of the Control Center,
+so you do not need to keep the settings window open to use the
+hotkeys.
 
-1. Build the uninstaller:
-   py -m PyInstaller --clean --noconfirm --onefile --noconsole --uac-admin --name vbhku_uninstaller uninstaller.py
+============================================================
+FEATURES
+============================================================
 
-2. Copy the built uninstaller into the installer's payload folder:
-   copy dist\vbhku_uninstaller.exe payload\vbhku_uninstaller.exe
+- Adjust Windows master volume using keyboard hotkeys.
+- Adjust brightness on compatible external monitors.
+- Hold the assigned hotkeys for continuous adjustment.
+- Display an on-screen notification when volume or brightness changes.
+- Enable or disable the OSD.
+- Configure volume and brightness minimum and maximum limits.
+- Enable or disable the background worker from the Control Center.
+- Configure whether the background worker starts with Windows.
+- Keep the Control Center separate from the background worker.
+- Uninstall the application and remove its installed files, shortcuts,
+  startup entry, and application registry entries.
+- Preserve user settings and logs stored outside the installation folder
+  during uninstallation.
 
-3. Ensure payload contains all three files:
-   payload\vbhku_cc.exe
-   payload\vbhku_bgwrkr.exe
-   payload\vbhku_uninstaller.exe
+NOTE: Monitor brightness control depends on the monitor, connection,
+and DDC/CI support. Results can vary by monitor and hardware.
 
-   The first two are your already-built application executables.
+============================================================
+SYSTEM REQUIREMENTS
+============================================================
 
-4. Build the installer:
-   py -m PyInstaller --clean --noconfirm --onefile --noconsole --uac-admin --name vbhk_utility_setup --add-data "payload;payload" installer.py
+- Microsoft Windows 10, build 19044 or later.
+- A compatible Windows display and audio setup.
+- For external-monitor brightness control, a monitor and connection
+  that support brightness control through DDC/CI.
 
-5. Run dist\vbhk_utility_setup.exe.
+============================================================
+INSTALLATION
+============================================================
 
-EXISTING v1.7.0 INSTALLATION
-If the application is already installed but does not yet contain
-vbhku_uninstaller.exe, run this updated setup once. It detects the existing
-install marker and adds only vbhku_uninstaller.exe plus the Windows uninstall
-registration. It does not replace the two working application EXEs, shortcuts,
-or the Background startup preference.
+1. Download the latest release or installer from the project's GitHub
+   Releases page, when available.
+2. Run the VBHK Utility setup program.
+3. Approve the Windows permission prompt if it appears.
+4. Complete the installation.
+5. Open the Control Center from the Desktop or Start Menu shortcut.
 
-UNINSTALL
-After installation, open Windows Settings > Apps > Installed apps and select
-"Volume Brightness Hotkeys Utility" > Uninstall.
+The installer places the application in its selected installation
+folder. The standard installation location for version 1.7.0 is:
 
-The uninstaller requires elevation to remove files from Program Files. It
-removes only the folder recorded in HKCU\Software\vbhk_utility, after verifying
-that the expected application files and uninstaller are present. It refuses to
-remove drive roots and protected Windows / Program Files locations.
+    C:\Program Files\vbhk_utility_v1.7.0
 
-USER DATA
-The uninstaller deliberately does not delete files outside the installation
-folder (including settings and logs under %LOCALAPPDATA%).
+The installer creates shortcuts for the Control Center. The background
+worker is managed separately by the Control Center.
+
+============================================================
+USING THE UTILITY
+============================================================
+
+CONTROL CENTER
+
+Open the Control Center to manage the utility's settings. Available
+controls include volume and brightness limits, OSD enable/disable,
+and background-worker enable/disable.
+
+BACKGROUND WORKER
+
+The background worker is responsible for listening for the assigned
+hotkeys and displaying the OSD. It can run without the Control Center
+being open.
+
+START WITH WINDOWS
+
+Use the startup option in the Control Center to decide whether the
+background worker should start automatically when you sign in to
+Windows. This is separate from enabling or disabling the background
+worker during the current Windows session.
+
+VOLUME AND BRIGHTNESS LIMITS
+
+The minimum and maximum settings define the range within which the
+utility adjusts volume and brightness. The effective brightness range
+may also be limited by the capabilities of the connected monitor.
+
+============================================================
+UNINSTALLATION
+============================================================
+
+Uninstall VBHK Utility through Windows Installed Apps / Apps & features,
+or run vbhku_uninstaller.exe from the installation folder.
+
+The uninstaller requests administrator permission when required. It
+closes the application's Control Center and background worker, removes
+the application's startup registration and shortcuts, and schedules
+the installed application folder for removal after the uninstaller
+exits.
+
+Settings and logs stored outside the installation folder are preserved.
+
+============================================================
+APPLICATION FILES
+============================================================
+
+The installed application includes these main executables:
+
+    vbhku_cc.exe          Control Center
+    vbhku_bgwrkr.exe      Background worker
+    vbhku_uninstaller.exe Uninstaller
+
+Do not delete individual executables manually while the application is
+installed. Use the uninstaller to remove the application cleanly.
+
+============================================================
+TROUBLESHOOTING
+============================================================
+
+HOTKEYS OR OSD DO NOT WORK
+
+- Check that the background worker is enabled in the Control Center.
+- Check that the background worker is running.
+- Check that the OSD is enabled if you expect visual notifications.
+- Restart the background worker after changing relevant settings.
+
+MONITOR BRIGHTNESS DOES NOT CHANGE
+
+- Confirm that the monitor supports DDC/CI brightness control.
+- Enable DDC/CI in the monitor's on-screen menu, if the option exists.
+- Check the cable and connection type; some adapters or docks may not
+  pass DDC/CI commands correctly.
+- Remember that the monitor itself may enforce brightness limits.
+
+UNINSTALLATION DOES NOT COMPLETE
+
+- Close the Control Center and background worker before trying again.
+- Run the uninstaller with administrator permission.
+- If the problem continues, provide the diagnostic logs from the
+  Windows temporary directory when requesting support:
+
+      %TEMP%\vbhk_utility_uninstall.log
+      %TEMP%\vbhk_utility_cleanup.log
+      %TEMP%\vbhk_utility_cleanup_output.log
+
+============================================================
+SUPPORT AND CONTRIBUTIONS
+============================================================
+
+For bug reports, questions, or feature suggestions, open an issue in
+the project's GitHub repository. Include your Windows version, a clear
+description of the problem, and relevant diagnostic information.
+
+When reporting monitor-brightness issues, include the monitor model,
+connection type, and whether DDC/CI is enabled.
+
+============================================================
+PROJECT INFORMATION
+============================================================
+
+Project:  VBHK Utility
+Display name: Volume Brightness Hotkeys Utility
+Version:  1.7.0
+Platform: Windows
+
+Refer to the GitHub repository for source code, release downloads,
+updates, and project-specific licensing information.
