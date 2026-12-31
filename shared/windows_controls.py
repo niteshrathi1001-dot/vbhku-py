@@ -1,14 +1,4 @@
-"""
-Shared Windows Core Audio and external-monitor DDC/CI controls.
-
-Both ControlCenter.exe and Background.exe import this module so their
-hardware-control implementation stays identical. Pass the latest settings
-mapping to each adjustment function; this module does not read or write the
-settings file itself.
-"""
-
 from __future__ import annotations
-
 import ctypes
 import os
 import uuid

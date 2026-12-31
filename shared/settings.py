@@ -1,12 +1,28 @@
-import os
 import json
+import os
+import sys
 from pathlib import Path
 
 # =========================================================
 # SHARED APPLICATION DATA
 # =========================================================
 
-APP_DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "VBHK-Utility"
+if os.name == "nt":
+    # Windows
+    APP_DATA_DIR = (
+        Path(os.environ.get("LOCALAPPDATA") or Path.home())
+        / "VBHK-Utility"
+    )
+else:
+    # Linux: follow the XDG configuration directory
+    CONFIG_HOME = Path(
+        os.environ.get(
+            "XDG_CONFIG_HOME",
+            Path.home() / ".config"
+        )
+    )
+    APP_DATA_DIR = CONFIG_HOME / "vbhk-utility"
+
 CONFIG_FILE = APP_DATA_DIR / "settings.json"
 LOG_FILE = APP_DATA_DIR / "vbhk_utility.log"
 
@@ -17,22 +33,45 @@ LOG_FILE = APP_DATA_DIR / "vbhk_utility.log"
 
 DEFAULT_SETTINGS = {
     "background_enabled": True,
-    "start_with_windows": False,
     "volume_min": 0,
     "volume_max": 100,
     "volume_step": 1,
-    "brightness_min": 30,
+    "brightness_min": 25,
     "brightness_max": 100,
     "brightness_step": 1,
     "osd_enabled": True,
     "osd_duration_ms": 1450,
 }
 
+# Startup preference is platform-specific. Keep the Windows key unchanged
+# for the existing Windows Control Center, and use a Linux-specific key on Linux.
+if os.name == "nt":
+    DEFAULT_SETTINGS["start_with_windows"] = False
+elif sys.platform.startswith("linux"):
+
+    DEFAULT_SETTINGS["start_with_linux"] = True
+
+    DEFAULT_SETTINGS.update({
+
+        "hotkeys_enabled": True,
+
+        "hotkey_volume_up": "ctrl+alt+shift+up",
+        "hotkey_volume_down": "ctrl+alt+shift+down",
+
+        "hotkey_brightness_up": "ctrl+alt+shift+page_up",
+        "hotkey_brightness_down": "ctrl+alt+shift+page_down",
+
+        "hotkey_mute": "ctrl+alt+shift+m",
+
+        "hotkey_repeat_delay_ms": 400,
+        "hotkey_repeat_interval_ms": 140,
+
+    })
+
 
 # =========================================================
 # LOAD SETTINGS
 # =========================================================
-
 
 def load_settings():
     settings = DEFAULT_SETTINGS.copy()
@@ -54,15 +93,16 @@ def load_settings():
 # SAVE SETTINGS
 # =========================================================
 
-
 def save_settings(settings):
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
     temporary_file = CONFIG_FILE.with_suffix(".tmp")
 
     try:
-        temporary_file.write_text(json.dumps(settings, indent=4), encoding="utf-8")
+        temporary_file.write_text(
+            json.dumps(settings, indent=4),
+            encoding="utf-8"
+        )
         os.replace(temporary_file, CONFIG_FILE)
-
         return True
 
     except OSError as exc:
@@ -79,7 +119,6 @@ def save_settings(settings):
 # =========================================================
 # SAFE INTEGER SETTINGS
 # =========================================================
-
 
 def setting_int(settings, name, default, minimum=0, maximum=100):
     try:

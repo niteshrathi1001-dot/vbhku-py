@@ -6,9 +6,9 @@ Version 1.7.0
 OVERVIEW
 ============================================================
 
-VBHK Utility is a Windows desktop utility for controlling system
+VBHK Utility is a Windows and Linux desktop utility for controlling system
 volume and compatible monitor brightness with keyboard hotkeys.
-It includes a Control Center for managing the utility and a separate
+It includes a Control Center (GUI for Windows Only) for managing the utility and a separate
 background worker that handles the hotkeys and on-screen display
 (OSD).
 
@@ -20,14 +20,14 @@ hotkeys.
 FEATURES
 ============================================================
 
-- Adjust Windows master volume using keyboard hotkeys.
+- Adjust master volume using keyboard hotkeys.
 - Adjust brightness on compatible external monitors.
 - Hold the assigned hotkeys for continuous adjustment.
 - Display an on-screen notification when volume or brightness changes.
 - Enable or disable the OSD.
 - Configure volume and brightness minimum and maximum limits.
 - Enable or disable the background worker from the Control Center.
-- Configure whether the background worker starts with Windows.
+- Configure whether the background worker starts with OS (LINUX-WINDOWS Both supported).
 - Keep the Control Center separate from the background worker.
 - Uninstall the application and remove its installed files, shortcuts,
   startup entry, and application registry entries.
