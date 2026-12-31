@@ -17,45 +17,57 @@ and repeat rate. Mute and Exit remain single-shot actions.
 """
 
 from __future__ import annotations
+
 import ctypes
-import os
-import queue
-import sys
 import json
-import threading
-import uuid
+import os
 import platform
-import winreg
-import time
+import queue
 import subprocess
+import sys
+import threading
+import time
+import uuid
+import winreg
+from ctypes import wintypes
+from datetime import datetime
+from pathlib import Path
 from typing import Any, cast
-from PySide6.QtCore import Qt, QTimer, QSize, QProcess
-from PySide6.QtNetwork import QLocalSocket
+
+from PySide6.QtCore import QProcess, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
-    QMainWindow,
-    QWidget,
-    QFrame,
-    QLabel,
-    QPushButton,
     QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSizeGrip,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
-    QHBoxLayout,
-    QProgressBar,
-    QMessageBox,
-    QSizeGrip,
+    QWidget,
 )
-from datetime import datetime
-from pathlib import Path
-from ctypes import wintypes
+
+
+# PLatform Detection and Windows API isolation
+IS_WINDOWS = sys.platform == "win32"
+IS_LINUX = sys.platform.startswith("linux")
+
+if IS_WINDOWS:
+    import winreg
+else:
+    winreg = None
 
 # PyInstaller's --noconsole mode sets standard I/O streams to None.
 # Redirect diagnostic output so the utility can run without a console.
 if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w", encoding="utf-8") 
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
@@ -71,13 +83,11 @@ else:
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from shared.settings import (
-    APP_DATA_DIR,
-    LOG_FILE as SHARED_LOG_FILE,
-    load_settings as load_shared_settings,
-    save_settings as save_shared_settings,
-    setting_int as shared_setting_int,
-)
+from shared.settings import APP_DATA_DIR
+from shared.settings import LOG_FILE as SHARED_LOG_FILE
+from shared.settings import load_settings as load_shared_settings
+from shared.settings import save_settings as save_shared_settings
+from shared.settings import setting_int as shared_setting_int
 
 LOG_DIR = APP_DATA_DIR
 LOG_FILE = SHARED_LOG_FILE
@@ -117,8 +127,8 @@ def setting_int(name: str, default: int, minimum: int = 0, maximum: int = 100) -
     return shared_setting_int(SETTINGS, name, default, minimum, maximum)
 
 
-if os.name != "nt":
-    raise SystemExit("This utility runs on Windows only.")
+if not (IS_WINDOWS or IS_LINUX):
+    raise SystemExit("This utility supports Windows and Linux only.")
 
 
 # ---------------------------------------------------------------------------
@@ -171,8 +181,13 @@ HOTKEYS = {
 HRESULT = ctypes.c_long
 ULONG = wintypes.ULONG
 
-ole32 = ctypes.OleDLL("ole32")
-user32 = ctypes.WinDLL("user32", use_last_error=True)
+ole32 = None
+user32 = None
+kernel32 = None
+
+if IS_WINDOWS:
+    ole32 = ctypes.OleDLL("ole32")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 
 class GUID(ctypes.Structure):
@@ -195,29 +210,29 @@ IID_IAUDIO_ENDPOINT_VOLUME = GUID.from_string("5CDF2C82-841E-4546-9722-0CF740782
 CLSCTX_ALL = 0x17
 COINIT_APARTMENTTHREADED = 0x2
 
+if IS_WINDOWS:
+    ole32.CoInitializeEx.argtypes = [wintypes.LPVOID, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = HRESULT
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.POINTER(GUID),
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(GUID),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ole32.CoCreateInstance.restype = HRESULT
 
-ole32.CoInitializeEx.argtypes = [wintypes.LPVOID, wintypes.DWORD]
-ole32.CoInitializeEx.restype = HRESULT
-ole32.CoUninitialize.argtypes = []
-ole32.CoUninitialize.restype = None
-ole32.CoCreateInstance.argtypes = [
-    ctypes.POINTER(GUID),
-    wintypes.LPVOID,
-    wintypes.DWORD,
-    ctypes.POINTER(GUID),
-    ctypes.POINTER(ctypes.c_void_p),
-]
-ole32.CoCreateInstance.restype = HRESULT
-
-user32.RegisterHotKey.argtypes = [
-    wintypes.HWND,
-    ctypes.c_int,
-    wintypes.UINT,
-    wintypes.UINT,
-]
-user32.RegisterHotKey.restype = wintypes.BOOL
-user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.UnregisterHotKey.restype = wintypes.BOOL
+    user32.RegisterHotKey.argtypes = [
+        wintypes.HWND,
+        ctypes.c_int,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
 
 
 class POINT(ctypes.Structure):
@@ -235,35 +250,39 @@ class MSG(ctypes.Structure):
         ("lPrivate", wintypes.DWORD),
     ]
 
+if IS_WINDOWS:
+    user32.GetMessageW.argtypes = [
+        ctypes.POINTER(MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.GetMessageW.restype = ctypes.c_int
 
-user32.GetMessageW.argtypes = [
-    ctypes.POINTER(MSG),
-    wintypes.HWND,
-    wintypes.UINT,
-    wintypes.UINT,
-]
-user32.GetMessageW.restype = ctypes.c_int
+    user32.PeekMessageW.argtypes = [
+        ctypes.POINTER(MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.PeekMessageW.restype = wintypes.BOOL
+    user32.PostThreadMessageW.argtypes = [
+        wintypes.DWORD,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
 
-user32.PeekMessageW.argtypes = [
-    ctypes.POINTER(MSG),
-    wintypes.HWND,
-    wintypes.UINT,
-    wintypes.UINT,
-    wintypes.UINT,
-]
-user32.PeekMessageW.restype = wintypes.BOOL
-user32.PostThreadMessageW.argtypes = [
-    wintypes.DWORD,
-    wintypes.UINT,
-    wintypes.WPARAM,
-    wintypes.LPARAM,
-]
-user32.PostThreadMessageW.restype = wintypes.BOOL
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
-kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-kernel32.GetCurrentThreadId.argtypes = []
-kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
+_WINAPI_CALLBACK = (
+    ctypes.WINFUNCTYPE if IS_WINDOWS else ctypes.CFUNCTYPE
+)
 
 def check_hresult(hr: int, operation: str) -> None:
     if hr < 0:
@@ -275,7 +294,7 @@ def com_method(interface: ctypes.c_void_p, index: int, restype, argtypes):
     vtable = ctypes.cast(
         interface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
     ).contents
-    prototype = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+    prototype = _WINAPI_CALLBACK(restype, ctypes.c_void_p, *argtypes)
     return prototype(vtable[index])
 
 
@@ -492,7 +511,7 @@ class PHYSICAL_MONITOR(ctypes.Structure):
     ]
 
 
-MONITORENUMPROC = ctypes.WINFUNCTYPE(
+MONITORENUMPROC = _WINAPI_CALLBACK(
     wintypes.BOOL,
     wintypes.HANDLE,
     wintypes.HANDLE,
@@ -2168,7 +2187,7 @@ class MainWindow(QMainWindow):
         Means that if you set the volume to 50%, it will be 50 percent for all applications that
         use the default playback device.
 
-        If set "minimum volume" to 10 and "maximum volume" to 90, the volume will be adjusted 
+        If set "minimum volume" to 10 and "maximum volume" to 90, the volume will be adjusted
         between 10 and 90 percent. for all applications that use the default playback device.
 
         **Adjustment step** affects the granularity of volume changes.
@@ -2185,13 +2204,13 @@ class MainWindow(QMainWindow):
         self._add_spin_row(card_layout, "Maximum brightness", "brightness_max", 100)
         self._add_spin_row(card_layout, "Adjustment step", "brightness_step", 1, 1, 100)
         note = QLabel("""
-        Set the minimum and maximum brightness levels for your monitor. The brightness will be 
+        Set the minimum and maximum brightness levels for your monitor. The brightness will be
         adjusted between these values.
 
         IMPORTANT:
-        * Only tested on external monitors that support DDC/CI. Laptop displays may not support DDC/CI. 
-          Only works for monitors that support DDC/CI. 
-        * Don't set the minimum brightness to 0 or less then 25 or 30, as some monitors may not support it and 
+        * Only tested on external monitors that support DDC/CI. Laptop displays may not support DDC/CI.
+          Only works for monitors that support DDC/CI.
+        * Don't set the minimum brightness to 0 or less then 25 or 30, as some monitors may not support it and
           could become unresponsive.
         """)
         note.setObjectName("mutedText")
@@ -2212,11 +2231,11 @@ class MainWindow(QMainWindow):
         )
         note2 = QLabel("""
         The on-screen display (OSD) shows the current volume or brightness level when you adjust it.
-        If you disable this option, the OSD will not appear, but the volume and brightness will still change 
+        If you disable this option, the OSD will not appear, but the volume and brightness will still change
         when you use the hotkeys.
 
         Notification duration is the time in milliseconds that the OSD will be displayed on the screen.
-        NOTE: The OSD duration is only a suggestion. The actual display time may be shorter or longer depending 
+        NOTE: The OSD duration is only a suggestion. The actual display time may be shorter or longer depending
         on the system and other factors.
 
         IMPORTANT: The OSD feature requires the Background process to be running. If the OSD is not showing,
