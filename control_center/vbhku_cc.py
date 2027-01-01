@@ -23,12 +23,12 @@ import json
 import os
 import platform
 import queue
+import socket
 import subprocess
 import sys
 import threading
 import time
 import uuid
-import winreg
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
@@ -53,7 +53,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-
 
 # PLatform Detection and Windows API isolation
 IS_WINDOWS = sys.platform == "win32"
@@ -97,6 +96,7 @@ BACKGROUND_SERVER_NAME = "vbhku_bg_v1.7.0"
 BACKGROUND_EXE_NAME = "vbhku_bgwrkr.exe"
 STARTUP_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_VALUE_NAME = "vbhku_bgwrkr_v1.7.0"
+STARTUP_SETTING_KEY = "start_with_windows" if IS_WINDOWS else "start_with_linux"
 
 
 def resource_path(relative_path: str) -> str:
@@ -250,6 +250,7 @@ class MSG(ctypes.Structure):
         ("lPrivate", wintypes.DWORD),
     ]
 
+
 if IS_WINDOWS:
     user32.GetMessageW.argtypes = [
         ctypes.POINTER(MSG),
@@ -280,9 +281,8 @@ if IS_WINDOWS:
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
 
-_WINAPI_CALLBACK = (
-    ctypes.WINFUNCTYPE if IS_WINDOWS else ctypes.CFUNCTYPE
-)
+_WINAPI_CALLBACK = ctypes.WINFUNCTYPE if IS_WINDOWS else ctypes.CFUNCTYPE
+
 
 def check_hresult(hr: int, operation: str) -> None:
     if hr < 0:
@@ -328,7 +328,9 @@ class CoreAudioVolume:
             )
             check_hresult(hr, "Creating the audio-device enumerator")
             if not self.enumerator:
-                raise OSError("Creating the audio-device enumerator returned a null interface")
+                raise OSError(
+                    "Creating the audio-device enumerator returned a null interface"
+                )
 
             # IMMDeviceEnumerator::GetDefaultAudioEndpoint is vtable slot 4.
             get_default = com_method(
@@ -346,7 +348,9 @@ class CoreAudioVolume:
             )
             check_hresult(hr, "Getting the default playback device")
             if not self.device:
-                raise OSError("Getting the default playback device returned a null interface")
+                raise OSError(
+                    "Getting the default playback device returned a null interface"
+                )
 
             # IMMDevice::Activate is vtable slot 3.
             activate = com_method(
@@ -369,7 +373,9 @@ class CoreAudioVolume:
             )
             check_hresult(hr, "Opening the master-volume interface")
             if not self.endpoint:
-                raise OSError("Opening the master-volume interface returned a null interface")
+                raise OSError(
+                    "Opening the master-volume interface returned a null interface"
+                )
             return self
 
         except Exception:
@@ -765,13 +771,11 @@ def hotkey_message_loop() -> None:
             else:
                 error_code = ctypes.get_last_error()
                 log_message(
-                    f"Shortcut {hotkey_id} unavailable "
-                    f"(Windows error {error_code})."
+                    f"Shortcut {hotkey_id} unavailable (Windows error {error_code})."
                 )
 
         log_message(
-            f"Background hotkeys enabled: "
-            f"{len(registered)}/{len(HOTKEYS)} registered."
+            f"Background hotkeys enabled: {len(registered)}/{len(HOTKEYS)} registered."
         )
 
     try:
@@ -853,7 +857,7 @@ def request_hotkey_state(enabled: bool) -> bool:
     )
 
     if not result:
-        log_message(f"Unable to update hotkey state: " f"{ctypes.get_last_error()}")
+        log_message(f"Unable to update hotkey state: {ctypes.get_last_error()}")
 
     return bool(result)
 
@@ -1415,8 +1419,36 @@ def get_current_screen_information() -> list[dict[str, object]]:
     return result
 
 
+def format_linux_monitor_information() -> str:
+    """Return connected display information using Qt on Linux."""
+
+    screens = get_current_screen_information()
+
+    if not screens:
+        return "Linux did not return any connected display information."
+
+    lines = ["Connected display(s):"]
+
+    for index, screen in enumerate(screens, start=1):
+        primary_label = " (Primary)" if screen["primary"] else ""
+
+        lines.extend(
+            [
+                "",
+                f"Display {index}: {screen['name']}{primary_label}",
+                f"Resolution: {screen['resolution']}",
+                f"Scaling: {screen['scale']}x",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
 def format_monitor_information() -> str:
     """Build readable monitor details from EDID, DDC names, and Qt screens."""
+    if IS_LINUX:
+        return format_linux_monitor_information()
+
     edid_monitors = get_edid_monitor_information()
     physical_names = get_physical_monitor_names()
     screens = get_current_screen_information()
@@ -1488,8 +1520,53 @@ def format_monitor_information() -> str:
     return "\n\n".join(sections)
 
 
+def _send_linux_background_command(
+    command: str,
+    timeout_ms: int = 1000,
+) -> dict | None:
+    """Send a newline-delimited JSON command to the Linux background worker."""
+
+    socket_path = APP_DATA_DIR / "background.sock"
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+    try:
+        client.settimeout(max(timeout_ms, 1) / 1000.0)
+        client.connect(str(socket_path))
+
+        payload = (json.dumps({"command": command}) + "\n").encode("utf-8")
+        client.sendall(payload)
+
+        response_data = bytearray()
+
+        while b"\n" not in response_data and len(response_data) < 65536:
+            chunk = client.recv(4096)
+
+            if not chunk:
+                break
+
+            response_data.extend(chunk)
+
+        if not response_data:
+            return None
+
+        response_line = bytes(response_data).split(b"\n", 1)[0]
+        response = json.loads(response_line.decode("utf-8"))
+
+        return response if isinstance(response, dict) else None
+
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        log_message(f"Linux background IPC command '{command}' failed: {exc}")
+        return None
+
+    finally:
+        client.close()
+
+
 def send_background_command(command: str, timeout_ms: int = 1000) -> dict | None:
     """Send one newline-delimited JSON command to Background.exe."""
+    if IS_LINUX:
+        return _send_linux_background_command(command, timeout_ms)
+
     socket = QLocalSocket()
     socket.connectToServer(BACKGROUND_SERVER_NAME)
     if not socket.waitForConnected(timeout_ms):
@@ -1532,6 +1609,18 @@ def is_background_running() -> bool:
 
 def _background_launch_command() -> tuple[str, list[str], str] | None:
     """Return the correct background process command for dev or frozen mode."""
+    if IS_LINUX:
+        background_script = PROJECT_ROOT / "background" / "vbhku_bgwrkr_linux.py"
+
+        if not background_script.is_file():
+            return None
+
+        return (
+            str(Path(sys.executable).resolve()),
+            [str(background_script)],
+            str(PROJECT_ROOT),
+        )
+
     if getattr(sys, "frozen", False):
         background_exe = PROJECT_ROOT / BACKGROUND_EXE_NAME
         if background_exe.is_file():
@@ -1551,16 +1640,18 @@ def _background_launch_command() -> tuple[str, list[str], str] | None:
 def start_background_process(timeout_seconds: float = 5.0) -> tuple[bool, str]:
     """Start Background.exe (installed) or background/main.py (development)."""
     if is_background_running():
-        send_background_command("reload_settings")
+        timeout = 15000 if IS_LINUX else 1000
+        send_background_command("reload_settings", timeout_ms=timeout)
         return True, "Background process is already running."
 
     launch = _background_launch_command()
     if launch is None:
-        expected = (
-            str(PROJECT_ROOT / BACKGROUND_EXE_NAME)
-            if getattr(sys, "frozen", False)
-            else str(PROJECT_ROOT / "background" / "vbhku_bgwrkr.py")
-        )
+        if IS_LINUX:
+            expected = PROJECT_ROOT / "background" / "vbhku_bgwrkr_linux.py"
+        elif getattr(sys, "frozen", False):
+            expected = PROJECT_ROOT / BACKGROUND_EXE_NAME
+        else:
+            expected = PROJECT_ROOT / "background" / "vbhku_bgwrkr.py"
         return False, f"Background program was not found:\n{expected}"
 
     program, arguments, working_directory = launch
@@ -1568,7 +1659,7 @@ def start_background_process(timeout_seconds: float = 5.0) -> tuple[bool, str]:
         result = QProcess.startDetached(program, arguments, working_directory)
         started = bool(result[0]) if isinstance(result, tuple) else bool(result)
         if not started:
-            return False, "Windows could not start the background process."
+            return False, "Could not start the background process."
     except Exception as exc:
         log_message(f"Could not launch Background process: {exc}")
         return False, str(exc)
@@ -1577,7 +1668,11 @@ def start_background_process(timeout_seconds: float = 5.0) -> tuple[bool, str]:
     while time.monotonic() < deadline:
         response = send_background_command("ping", timeout_ms=250)
         if response and response.get("ok"):
-            send_background_command("reload_settings", timeout_ms=500)
+            # The Linux worker loads settings during initialization.
+            # Keep the existing Windows reload behavior unchanged.
+            if IS_WINDOWS:
+                send_background_command("reload_settings", timeout_ms=500)
+
             log_message("Background process started and connected over IPC.")
             return True, "Background process started."
         time.sleep(0.1)
@@ -1592,7 +1687,11 @@ def apply_background_state(enabled: bool) -> tuple[bool, str]:
     """Start/reload Background when enabled, or ask it to exit when disabled."""
     if enabled:
         if is_background_running():
-            response = send_background_command("reload_settings")
+            timeout = 15000 if IS_LINUX else 1000
+            response = send_background_command(
+                "reload_settings",
+                timeout_ms=timeout,
+            )
             if response and response.get("ok"):
                 return True, "Background settings reloaded."
             return False, "Background is running but did not accept the reload command."
@@ -1606,12 +1705,82 @@ def apply_background_state(enabled: bool) -> tuple[bool, str]:
     return False, str(response.get("error", "Background shutdown failed."))
 
 
+def _desktop_exec_quote(argument: str) -> str:
+    """Quote an argument for a freedesktop .desktop Exec entry."""
+    argument = (
+        argument.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("`", "\\`")
+        .replace("$", "\\$")
+    )
+    return f'"{argument}"'
+
+
+def set_linux_background_startup(enabled: bool) -> tuple[bool, str]:
+    """Manage the Linux XFCE autostart entry without replacing the launcher."""
+
+    launcher = PROJECT_ROOT / "run_vbhku.sh"
+
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    autostart_dir = config_home / "autostart"
+    desktop_file = autostart_dir / "vbhk-utility.desktop"
+
+    try:
+        if not enabled:
+            desktop_file.unlink(missing_ok=True)
+            log_message("Linux background startup disabled.")
+            return True, "Linux background startup disabled."
+
+        # Preserve the existing launcher and its contents.
+        if not launcher.is_file():
+            return False, (f"Linux launcher was not found:\n{launcher}")
+
+        # Make sure the existing launcher is executable.
+        launcher.chmod(launcher.stat().st_mode | 0o100)
+
+        exec_command = "/bin/bash " + _desktop_exec_quote(str(launcher.resolve()))
+
+        desktop_content = "\n".join(
+            [
+                "[Desktop Entry]",
+                "Type=Application",
+                "Version=1.0",
+                "Name=VBHK Utility Background",
+                "Comment=Start VBHK Utility background worker",
+                f"Exec={exec_command}",
+                "Terminal=false",
+                "StartupNotify=false",
+                "X-GNOME-Autostart-enabled=true",
+                "",
+            ]
+        )
+
+        autostart_dir.mkdir(parents=True, exist_ok=True)
+
+        # Write atomically so an interrupted save cannot leave a partial file.
+        temporary_file = desktop_file.with_name(desktop_file.name + ".tmp")
+        temporary_file.write_text(
+            desktop_content,
+            encoding="utf-8",
+        )
+        temporary_file.replace(desktop_file)
+
+        log_message(f"Linux background startup registered: {desktop_file}")
+
+        return True, "Linux background startup enabled."
+
+    except OSError as exc:
+        log_message(f"Linux background startup update failed: {exc}")
+        return False, str(exc)
+
+
 def set_background_startup(enabled: bool) -> tuple[bool, str]:
     """Register Background EXE, or replace stale EXE registration with Python."""
+    if IS_LINUX:
+        return set_linux_background_startup(enabled)
 
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, STARTUP_REGISTRY_KEY) as key:
-
             if not enabled:
                 try:
                     winreg.DeleteValue(key, STARTUP_VALUE_NAME)
@@ -1693,8 +1862,7 @@ def set_background_startup(enabled: bool) -> tuple[bool, str]:
                 command = [str(launcher), str(background_script)]
 
                 log_message(
-                    f"Using Python Background fallback: "
-                    f"{launcher} {background_script}"
+                    f"Using Python Background fallback: {launcher} {background_script}"
                 )
 
             # Write the selected startup command.
@@ -1932,7 +2100,7 @@ class WindowTitleBar(QFrame):
         self.icon_label.setFixedSize(24, 24)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        icon_path = resource_path(os.path.join("..\\Assets", "vbhk_titlebar.png"))
+        icon_path = resource_path(os.path.join("..", "Assets", "vbhk_titlebar.png"))
         print(os.path.exists(icon_path), icon_path)
 
         icon_pixmap = QPixmap(icon_path)
@@ -2005,7 +2173,9 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        self.setWindowIcon(QIcon(resource_path(os.path.join("..\\Assets", "vbhk.ico"))))
+        self.setWindowIcon(
+            QIcon(resource_path(os.path.join("..", "Assets", "vbhk.ico")))
+        )
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.resize(680, 530)
         self.setMinimumSize(QSize(680, 530))
@@ -2115,14 +2285,22 @@ class MainWindow(QMainWindow):
         description.setContentsMargins(25, 0, 0, 2)
         background_layout.addWidget(description)
 
-        self.startup_check = QCheckBox(
-            "Start Background background service when Windows starts"
-        )
-        self.startup_check.setChecked(bool(SETTINGS.get("start_with_windows", False)))
+        if IS_LINUX:
+            startup_label = "Start background service when Linux starts"
+            startup_tooltip = (
+                "Automatically launch the background service when you sign in to Linux."
+            )
+        else:
+            startup_label = "Start Background background service when Windows starts"
+            startup_tooltip = (
+                "Automatically launch Background Service when you sign in to Windows."
+            )
+
+        self.startup_check = QCheckBox(startup_label)
+        self.startup_check.setChecked(bool(SETTINGS.get(STARTUP_SETTING_KEY, False)))
         self.startup_check.setEnabled(True)
-        self.startup_check.setToolTip(
-            "Automatically launch Background Service when you sign in to Windows."
-        )
+        self.startup_check.setToolTip(startup_tooltip)
+
         self.startup_check.toggled.connect(self._mark_unsaved)
         background_layout.addWidget(self.startup_check)
         layout.addWidget(background_card)
@@ -2296,7 +2474,7 @@ class MainWindow(QMainWindow):
     def save_all_settings(self) -> None:
         candidate = SETTINGS.copy()
         candidate["background_enabled"] = self.background_check.isChecked()
-        candidate["start_with_windows"] = self.startup_check.isChecked()
+        candidate[STARTUP_SETTING_KEY] = self.startup_check.isChecked()
         candidate["osd_enabled"] = self.osd_check.isChecked()
         for key, widget in self._controls.items():
             candidate[key] = widget.value()
@@ -2335,7 +2513,7 @@ class MainWindow(QMainWindow):
             return
 
         startup_ok, startup_message = set_background_startup(
-            bool(candidate["start_with_windows"])
+            bool(candidate[STARTUP_SETTING_KEY])
         )
 
         if not startup_ok:
@@ -2343,17 +2521,17 @@ class MainWindow(QMainWindow):
             SETTINGS.update(old_settings)
             save_shared_settings(old_settings)
 
-            set_background_startup(bool(old_settings.get("start_with_windows", False)))
+            set_background_startup(bool(old_settings.get(STARTUP_SETTING_KEY, False)))
             apply_background_state(bool(old_settings.get("background_enabled", True)))
 
             self.background_check.setChecked(
                 bool(old_settings.get("background_enabled", True))
             )
             self.startup_check.setChecked(
-                bool(old_settings.get("start_with_windows", False))
+                bool(old_settings.get(STARTUP_SETTING_KEY, False))
             )
 
-            QMessageBox.warning(self, "Windows startup update failed", startup_message)
+            QMessageBox.warning(self, "Startup update failed", startup_message)
             self.refresh_general_status()
             return
 
@@ -2382,7 +2560,8 @@ def create_gui() -> int:
 
 
 def main() -> int:
-    if os.name != "nt":
+    if not (IS_WINDOWS or IS_LINUX):
+        print("VBHK Utility supports Windows and Linux only.")
         return 1
     return create_gui()
 
