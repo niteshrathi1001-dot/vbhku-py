@@ -1595,14 +1595,9 @@ def format_linux_monitor_information() -> str:
     if ddcutil_path:
         ddc_displays, ddc_error = get_linux_ddcutil_displays(ddcutil_path)
 
-    lines.append("LINUX DISPLAY INFORMATION")
-    lines.append("=" * 32)
-
     # ---------------------------------------------------------
     # Active desktop screens
     # ---------------------------------------------------------
-
-    lines.append("\nACTIVE DISPLAY SCREENS")
 
     if screens:
         for index, screen in enumerate(screens, start=1):
@@ -2814,17 +2809,48 @@ class MainWindow(QMainWindow):
     def _build_system_tab(self) -> None:
         page, layout = self._page("System", "Display information")
 
+        # Scroll area
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+        # Scrollable content
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(12)
+
         monitor_card, monitor_layout = self._section("Connected monitors")
-        self.monitor_label = QLabel("Display information has not been refreshed.")
+
+        self.monitor_label = QLabel(
+            "Display information has not been refreshed."
+        )
         self.monitor_label.setWordWrap(True)
+        self.monitor_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         monitor_layout.addWidget(self.monitor_label)
 
         refresh = QPushButton("Refresh display information")
         refresh.clicked.connect(self.refresh_display_information)
-        monitor_layout.addWidget(refresh, 0, Qt.AlignmentFlag.AlignRight)
+        monitor_layout.addWidget(
+            refresh,
+            0,
+            Qt.AlignmentFlag.AlignRight
+        )
 
-        layout.addWidget(monitor_card)
-        layout.addStretch(1)
+        content_layout.addWidget(monitor_card)
+        content_layout.addStretch(1)
+        scroll_area.setWidget(content)
+
+        # Add scroll area to the System tab
+        layout.addWidget(scroll_area, 1)
         self.refresh_display_information()
 
     def refresh_display_information(self) -> None:
