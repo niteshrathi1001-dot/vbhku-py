@@ -96,6 +96,7 @@ APP_TITLE = "Volume-Brightness Hotkey Utility [Control Center]"
 APP_VERSION = "1.7.0"
 BACKGROUND_SERVER_NAME = "vbhku_bg_v1.7.0"
 BACKGROUND_EXE_NAME = "vbhku_bgwrkr.exe"
+LINUX_BACKGROUND_EXE_NAME = "vbhku_bgwrkr_linux"
 STARTUP_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_VALUE_NAME = "vbhku_bgwrkr_v1.7.0"
 STARTUP_SETTING_KEY = "start_with_windows" if IS_WINDOWS else "start_with_linux"
@@ -1992,7 +1993,17 @@ def is_background_running() -> bool:
 def _background_launch_command() -> tuple[str, list[str], str] | None:
     """Return the correct background process command for dev or frozen mode."""
     if IS_LINUX:
-        background_script = PROJECT_ROOT / "background" / "vbhku_bgwrkr_linux.py"
+        if getattr(sys, "frozen", False):
+            background_exe = PROJECT_ROOT / LINUX_BACKGROUND_EXE_NAME
+
+            if background_exe.is_file():
+                return str(background_exe), [], str(PROJECT_ROOT)
+
+            return None
+
+        background_script = (
+            PROJECT_ROOT / "background" / "vbhku_bgwrkr_linux.py"
+        )
 
         if not background_script.is_file():
             return None
