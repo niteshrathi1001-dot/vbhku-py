@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import uuid
+import shutil
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
@@ -1419,26 +1420,411 @@ def get_current_screen_information() -> list[dict[str, object]]:
     return result
 
 
+def get_linux_edid_monitor_information() -> list[dict[str, object]]:
+    """Read connected monitor hardware information from Linux DRM sysfs."""
+
+    records: list[dict[str, object]] = []
+    drm_path = Path("/sys/class/drm")
+
+    if not drm_path.is_dir():
+        return records
+
+    for connector_path in sorted(drm_path.glob("card*-*")):
+        try:
+            status_file = connector_path / "status"
+            edid_file = connector_path / "edid"
+
+            status = (
+                status_file.read_text(encoding="utf-8").strip()
+                if status_file.exists()
+                else "unknown"
+            )
+
+            if status == "disconnected":
+                continue
+
+            if not edid_file.is_file():
+                continue
+
+            edid_data = edid_file.read_bytes()
+            parsed = parse_edid(edid_data)
+
+            if not parsed:
+                continue
+
+            record = dict(parsed)
+            record["connector"] = connector_path.name
+            record["connection_status"] = status
+            records.append(record)
+
+        except OSError as exc:
+            log_message(
+                f"Could not read EDID from {connector_path.name}: {exc}"
+            )
+    return records
+
+
+def get_linux_ddcutil_displays(
+    ddcutil_path: str,
+) -> tuple[list[dict[str, object]], str]:
+    """Detect monitors and extract their DDC/I2C identification."""
+
+    try:
+        result = subprocess.run(
+            [ddcutil_path, "detect"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+
+    except subprocess.TimeoutExpired:
+        return [], "ddcutil detection timed out."
+
+    except OSError as exc:
+        return [], str(exc)
+
+    displays: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+
+        if stripped.startswith("Display "):
+            number_text = stripped.removeprefix("Display ").strip()
+
+            if number_text.isdigit():
+                current = {"display_number": int(number_text)}
+                displays.append(current)
+                continue
+
+        if current is not None and ":" in stripped:
+            key, value = stripped.split(":", 1)
+            current[key.strip().lower()] = value.strip()
+
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        return displays, detail or "ddcutil detection failed."
+
+    if not displays:
+        return [], "No MCCS/DDC-capable monitors were detected."
+
+    return displays, ""
+
+
+def get_linux_ddcutil_brightness(
+    ddcutil_path: str,
+    display_number: int,
+) -> tuple[dict[str, int] | None, str]:
+    """Read monitor brightness using DDC/CI VCP feature 0x10."""
+
+    try:
+        result = subprocess.run(
+            [
+                ddcutil_path,
+                "--display",
+                str(display_number),
+                "getvcp",
+                "10",
+                "--brief",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    except subprocess.TimeoutExpired:
+        return None, "Brightness query timed out."
+
+    except OSError as exc:
+        return None, str(exc)
+
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        return None, detail or "Brightness query failed."
+
+    for line in result.stdout.splitlines():
+        fields = line.strip().split()
+
+        if len(fields) < 3 or fields[0].upper() != "VCP":
+            continue
+
+        feature_code = fields[1].lower().removeprefix("0x")
+
+        if feature_code != "10":
+            continue
+
+        if fields[2].upper() == "ERR":
+            return None, "VCP 0x10 is not supported or could not be read."
+
+        if fields[2].upper() != "C" or len(fields) < 5:
+            continue
+
+        try:
+            current = int(fields[3])
+            maximum = int(fields[4])
+
+            if maximum <= 0:
+                return None, "Monitor reported an invalid brightness maximum."
+
+            return {
+                "current": current,
+                "maximum": maximum,
+                "percent": round(current * 100 / maximum),
+            }, ""
+
+        except ValueError:
+            return None, "Could not parse the brightness response."
+
+    return None, "No VCP 0x10 brightness response was returned."
+
+
 def format_linux_monitor_information() -> str:
-    """Return connected display information using Qt on Linux."""
+    """Build detailed Linux display and monitor hardware information."""
+
+    lines: list[str] = []
 
     screens = get_current_screen_information()
+    edid_monitors = get_linux_edid_monitor_information()
 
-    if not screens:
-        return "Linux did not return any connected display information."
+    ddcutil_path = shutil.which("ddcutil")
+    ddc_displays: list[dict[str, object]] = []
+    ddc_error = ""
 
-    lines = ["Connected display(s):"]
+    if ddcutil_path:
+        ddc_displays, ddc_error = get_linux_ddcutil_displays(ddcutil_path)
 
-    for index, screen in enumerate(screens, start=1):
-        primary_label = " (Primary)" if screen["primary"] else ""
+    lines.append("LINUX DISPLAY INFORMATION")
+    lines.append("=" * 32)
 
-        lines.extend(
-            [
-                "",
-                f"Display {index}: {screen['name']}{primary_label}",
-                f"Resolution: {screen['resolution']}",
-                f"Scaling: {screen['scale']}x",
-            ]
+    # ---------------------------------------------------------
+    # Active desktop screens
+    # ---------------------------------------------------------
+
+    lines.append("\nACTIVE DISPLAY SCREENS")
+
+    if screens:
+        for index, screen in enumerate(screens, start=1):
+            primary = " (Primary)" if screen["primary"] else ""
+
+            lines.append(
+                f"\nDisplay {index}: {screen['name']}{primary}"
+            )
+            lines.append(f"Resolution: {screen['resolution']}")
+            lines.append(f"Scaling: {screen['scale']}x")
+    else:
+        lines.append("No active Qt display information available.")
+
+    # ---------------------------------------------------------
+    # Find the corresponding ddcutil monitor
+    # ---------------------------------------------------------
+
+    def find_ddc_display(
+        monitor: dict[str, object],
+    ) -> dict[str, object] | None:
+
+        connector = str(monitor.get("connector", "")).strip()
+        model = str(monitor.get("model_name", "")).strip().lower()
+
+        # Best match: DRM connector name.
+        if connector:
+            for display in ddc_displays:
+                if str(display.get("drm connector", "")).strip() == connector:
+                    return display
+
+        # Alternative match: monitor model.
+        if model:
+            for display in ddc_displays:
+                ddc_model = str(display.get("model", "")).strip().lower()
+
+                if ddc_model and (
+                    model in ddc_model or ddc_model in model
+                ):
+                    return display
+
+        # Single-monitor fallback.
+        if len(edid_monitors) == 1 and len(ddc_displays) == 1:
+            return ddc_displays[0]
+
+        return None
+
+    used_ddc_displays: set[int] = set()
+
+    # ---------------------------------------------------------
+    # Physical monitor hardware information
+    # ---------------------------------------------------------
+
+    lines.append("\n\nMONITOR HARDWARE INFORMATION")
+    lines.append("=" * 32)
+
+    if not edid_monitors:
+        lines.append("EDID hardware information is unavailable.")
+
+    for index, monitor in enumerate(edid_monitors, start=1):
+        manufacturer = str(monitor.get("manufacturer", "Unknown"))
+        manufacturer_id = str(
+            monitor.get("manufacturer_id", "Unknown")
+        )
+
+        model = str(monitor.get("model_name", "")).strip()
+        if not model:
+            model = "Model name not provided by monitor"
+
+        product_code = monitor.get("product_code", 0)
+
+        try:
+            product_code_text = (
+                f"0x{int(product_code):04X} ({product_code})"
+            )
+        except (TypeError, ValueError):
+            product_code_text = str(product_code)
+
+        serial = str(
+            monitor.get("serial_number", "Not provided by monitor")
+        )
+
+        lines.append(f"\nMonitor {index}: {manufacturer} {model}")
+        lines.append(
+            f"Manufacturer: {manufacturer} ({manufacturer_id})"
+        )
+        lines.append(f"Model: {model}")
+        lines.append(f"Product code: {product_code_text}")
+        lines.append(f"Serial number: {serial}")
+        lines.append(
+            f"EDID version: {monitor.get('edid_version', 'Unknown')}"
+        )
+
+        connector = str(monitor.get("connector", "Unknown"))
+        connection_status = str(
+            monitor.get("connection_status", "Unknown")
+        )
+
+        lines.append(f"DRM connector: {connector}")
+        lines.append(f"Connection status: {connection_status}")
+
+        # -----------------------------------------------------
+        # DDC/CI and brightness information
+        # -----------------------------------------------------
+
+        ddc_display = find_ddc_display(monitor)
+
+        if ddc_display is None:
+            if not ddcutil_path:
+                lines.append(
+                    "DDC/CI: Cannot inspect (ddcutil is not installed)."
+                )
+            elif ddc_error:
+                lines.append(
+                    "DDC/CI detection: "
+                    + ddc_error.splitlines()[0]
+                )
+            else:
+                lines.append(
+                    "DDC/CI: No matching monitor detected by ddcutil."
+                )
+
+            continue
+
+        display_number = int(ddc_display["display_number"])
+        used_ddc_displays.add(display_number)
+
+        i2c_bus = str(ddc_display.get("i2c bus", "Unknown"))
+        ddc_model = str(ddc_display.get("model", "Unknown"))
+        vcp_version = str(ddc_display.get("vcp version", "Unknown"))
+
+        lines.append("\nDDC/CI INFORMATION")
+        lines.append(f"DDC monitor model: {ddc_model}")
+        lines.append(f"I2C bus: {i2c_bus}")
+
+        lines.append(
+            f"MCCS / VCP version: {vcp_version}"
+        )
+
+        brightness, brightness_error = get_linux_ddcutil_brightness(
+            ddcutil_path,
+            display_number,
+        )
+
+        if brightness:
+            lines.append(
+                "DDC/CI status: Responsive"
+            )
+            lines.append(
+                "Brightness VCP 0x10: Supported"
+            )
+            lines.append(
+                "Current brightness: "
+                f"{brightness['current']}/{brightness['maximum']} "
+                f"({brightness['percent']}%)"
+            )
+        else:
+            lines.append(
+                "DDC/CI monitor detection: Successful"
+            )
+            lines.append(
+                "Brightness VCP 0x10: Unavailable"
+            )
+            lines.append(
+                f"Brightness query details: {brightness_error}"
+            )
+
+    # ---------------------------------------------------------
+    # DDC displays not matched to an EDID connector
+    # ---------------------------------------------------------
+
+    unmatched = [
+        display
+        for display in ddc_displays
+        if int(display["display_number"]) not in used_ddc_displays
+    ]
+
+    if unmatched:
+        lines.append("\n\nADDITIONAL DDC-CAPABLE DISPLAYS")
+
+        for display in unmatched:
+            number = int(display["display_number"])
+
+            lines.append(f"\nDDC Display {number}")
+            lines.append(
+                f"Model: {display.get('model', 'Unknown')}"
+            )
+            lines.append(
+                f"I2C bus: {display.get('i2c bus', 'Unknown')}"
+            )
+            lines.append(
+                f"DRM connector: {display.get('drm connector', 'Unknown')}"
+            )
+            lines.append(
+                f"VCP version: {display.get('vcp version', 'Unknown')}"
+            )
+
+            brightness, error = get_linux_ddcutil_brightness(
+                ddcutil_path,
+                number,
+            )
+
+            if brightness:
+                lines.append(
+                    f"Brightness: {brightness['current']}/"
+                    f"{brightness['maximum']} "
+                    f"({brightness['percent']}%)"
+                )
+            else:
+                lines.append(f"Brightness unavailable: {error}")
+
+    # ---------------------------------------------------------
+    # DDC/CI diagnostic
+    # ---------------------------------------------------------
+
+    if not ddcutil_path:
+        lines.append(
+            "\nDDC/CI diagnostic: ddcutil command not found."
+        )
+    elif not ddc_displays and ddc_error:
+        lines.append(
+            "\nDDC/CI diagnostic: "
+            + ddc_error.splitlines()[0]
         )
 
     return "\n".join(lines)
