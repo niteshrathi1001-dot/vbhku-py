@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QVBoxLayout,
     QWidget,
+    QScrollArea
 )
 
 # PLatform Detection and Windows API isolation
